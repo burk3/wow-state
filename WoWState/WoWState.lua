@@ -1,4 +1,4 @@
--- WoWState v1.1.3-forever.2: full character state snapshot into SavedVariables (WoWStateDB).
+-- WoWState v1.1.3-forever.3: full character state snapshot into SavedVariables (WoWStateDB).
 --
 -- Design goals:
 --   * Self-healing collects: a failed, skipped, or erroring collect never
@@ -12,7 +12,7 @@
 --     and filters restricted/secret client values safely inside pcall/xpcall.
 
 local ADDON_NAME = "WoWState"
-local ADDON_VERSION = "1.1.3-forever.2"
+local ADDON_VERSION = "1.1.3-forever.3"
 
 local DB = nil
 local loadStampedFor = nil
@@ -1960,7 +1960,7 @@ local function captureRecipes(reason)
           }
         end
       end
-      if total == 0 then return end
+      if total == 0 or (isForever() and #list == 0) then return end
       local key = line or ("skillLine:" .. tostring(lineID))
       saveProfessionRecipes(key, {
         capturedAt = result.at,
@@ -2008,7 +2008,25 @@ local function captureRecipes(reason)
   return result
 end
 
+local recipeRevision = 0
 local function scheduleRecipeCapture(reason)
+  -- Forever switches the profession header before replacing the catalog.
+  -- Do not read on SHOW or let a previous window's timer scan a new one.
+  if isForever() and C_Timer and C_Timer.After then
+    recipeRevision = recipeRevision + 1
+    local revision = recipeRevision
+    local name, id = currentProfession()
+    local function scan()
+      if revision ~= recipeRevision then return end
+      local currentName, currentID = currentProfession()
+      if id and id ~= currentID then return end
+      if name and name ~= currentName then return end
+      pcall(captureRecipes, reason)
+    end
+    C_Timer.After(0.5, scan)
+    C_Timer.After(2, scan)
+    return
+  end
   if recipeTimerArmed then return end
   recipeTimerArmed = true
   local function run()
@@ -2557,6 +2575,8 @@ local function handleEvent(event, arg1, arg2, arg3)
   if isForever() then
     if event == "QUEST_TURNED_IN" then return recordTurnIn(arg1, arg2, arg3) end
     if event == "TAXIMAP_OPENED" then return captureFlights() end
+    if event == "TRADE_SKILL_DATA_SOURCE_CHANGED" then return scheduleRecipeCapture(event) end
+    if event == "TRADE_SKILL_CLOSE" then recipeRevision = recipeRevision + 1; return end
     if event == "MAIL_SHOW" then
       mailboxOpen = true
       -- The initial inbox update can arrive before the frame is shown.
@@ -2602,10 +2622,6 @@ local function handleEvent(event, arg1, arg2, arg3)
     return
   end
   if event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
-    if event == "TRADE_SKILL_SHOW" and isForever() then
-      -- A player may switch professions before the delayed scan runs.
-      pcall(captureRecipes, event)
-    end
     scheduleRecipeCapture(event)
     pcall(Collect, event, { keep = true, throttle = 3 })
     return
@@ -2661,7 +2677,8 @@ local WOWSTATE_EVENTS = {
   "PLAYER_REGEN_ENABLED",
 }
 if isForever() then
-  for _, ev in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "TAXIMAP_OPENED", "QUEST_TURNED_IN" }) do
+  for _, ev in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "TAXIMAP_OPENED", "QUEST_TURNED_IN",
+                        "TRADE_SKILL_DATA_SOURCE_CHANGED", "TRADE_SKILL_CLOSE" }) do
     WOWSTATE_EVENTS[#WOWSTATE_EVENTS + 1] = ev
   end
 end

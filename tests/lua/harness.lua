@@ -1146,6 +1146,28 @@ GetInboxNumItems = function() return 0, 0 end
 STUB.Fire("MAIL_SHOW")
 STUB.Fire("MAIL_INBOX_UPDATE")
 check(#data.mail == 0, "confirmed empty mailbox clears old attachments")
+-- The visible profession can change before its recipe catalog.
+C_Timer = { After = function(delay, fn) STUB.timers[#STUB.timers + 1] = {delay=delay, fn=fn} end }
+local profession, catalog = 333, { 7418 }
+C_TradeSkillUI = {
+  GetBaseProfessionInfo = function() return {professionID=profession, professionName=tostring(profession)} end,
+  GetAllRecipeIDs = function() return catalog end,
+  GetRecipeInfo = function(id) return {learned=true, recipeID=id} end,
+}
+STUB.Fire("TRADE_SKILL_SHOW")
+profession = 129
+STUB.Fire("TRADE_SKILL_SHOW")
+check(not WoWStateDB.recipesByChar["Aria Starling"], "old catalog never saved at window open")
+catalog = {3275,3276}
+STUB.Fire("TRADE_SKILL_LIST_UPDATE")
+STUB.RunTimers()
+local learned = WoWStateDB.recipesByChar["Aria Starling"]
+check(learned["129"].learnedCount == 2 and learned["129"].recipes[1].id == 3275, "new catalog matched to First Aid")
+profession = 185
+STUB.Fire("TRADE_SKILL_SHOW")
+STUB.Fire("TRADE_SKILL_CLOSE")
+STUB.RunTimers()
+check(not learned["185"], "closed window cancels pending recipe scans")
 UnitName = function() return "Aria", "Another" end
 STUB.now = STUB.now + 10
 STUB.Fire("PLAYER_ENTERING_WORLD")
