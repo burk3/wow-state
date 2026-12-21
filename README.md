@@ -1,5 +1,27 @@
 # WoWState
 
+## Forever fork
+
+The addon here includes [surname support from PR #1](https://github.com/briansunter/wow-state/pull/1) and additional Forever collectors. Install the **WoWState** directory from this branch. The upstream download links below point to the original addon. Back up your account's SavedVariables first.
+
+Run `/reload` to load the addon. For each character open the bank, mailbox, flight map on each continent and each profession window (including Cooking and First Aid). Give each window a few seconds to populate. Run `/wowstate` outside combat to write the snapshot. The addon does not upload anything.
+
+### SavedVariables additions
+
+Read `WoWStateDB.characters["First Surname"]`. A legacy first-name snapshot can only migrate to the first matching login. Refresh cached data for each character. Previously overwritten records cannot be recovered from that file.
+
+| Field | Meaning |
+| --- | --- |
+| `character.ruleset` | PvE, PvP, RP, RPPvP or HC when available. The realm remains empty on Forever. |
+| `questLog[].objectives` | Text, type, done, have and need when the quest API supplies them. Forever exports all returned completed quest IDs. |
+| `turnIns` | Up to 300 new turn-ins, newest first, with quest ID, available title, time, level, zone, XP and copper. History starts when this build loads. |
+| `flightPoints[uiMapId]` | Map ID, capture time and nodes with nodeId, state and known. Other continents keep their last capture. |
+| `mail`, `mailCapturedAt` | Last complete inbox attachment scan. Only item data is retained. No sender, subject or message body. A partially loaded inbox leaves the previous scan intact. |
+| `inventory`, `freeSlots` | Carried items include the keyring. Free slots count the backpack and four regular bags. |
+| `professions` | Base skillLine, rank, maxRank, name and profession slot. Join to `WoWStateDB.recipesByChar[fullName]` by skillLineID. Generic skills can have different IDs. |
+
+Use `wow-state --section mail` or another section name to inspect raw data. The default Python digest is unchanged.
+
 **WoWState** (`wow-state`) is a lightweight, zero-UI World of Warcraft addon, stdlib-only Python CLI, and **AI agent skill** designed so AI agents and coding assistants (Claude Code, Codex, Cursor, Gemini, OpenCode, Antigravity, custom scripts, etc.) can read, interpret, and analyze your WoW character state outside the game.
 
 Because WoW addons cannot write JSON directly to disk, **WoWState** exports your character state into `SavedVariables/WoWState.lua` (`WoWStateDB`), and the companion `wow-state` CLI auto-discovers that file and converts it into compact, token-efficient JSON tailored for LLMs (~80–90% smaller than raw Lua, stripping raw hyperlink codes and zero-valued noise).

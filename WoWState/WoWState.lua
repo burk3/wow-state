@@ -12,7 +12,7 @@
 --     and filters restricted/secret client values safely inside pcall/xpcall.
 
 local ADDON_NAME = "WoWState"
-local ADDON_VERSION = "1.1.3"
+local ADDON_VERSION = "1.1.3-forever.1"
 
 local DB = nil
 local loadStampedFor = nil
@@ -265,6 +265,26 @@ local function squeezeName(s)
   return s ~= "" and s or nil
 end
 
+local function isForever()
+  local _, _, _, interface = safe(GetBuildInfo)
+  return type(interface) == "number" and interface >= 16000 and interface < 20000
+end
+
+local function ruleset()
+  if not isForever() or not (C_GameRules and Enum and Enum.GameRule) then return end
+  local function active(rule)
+    if rule ~= nil then return readable(safe(C_GameRules.IsGameRuleActive, rule)) end
+  end
+  local rules = Enum.GameRule
+  local pvp, rp = active(rules.PvPRuleset), active(rules.RPRuleset)
+  local hc = active(rules.HardcoreRuleset)
+  if pvp and rp then return "RPPvP" end
+  if pvp then return "PvP" end
+  if rp then return "RP" end
+  if hc then return "HC" end
+  if pvp == false and rp == false and hc == false then return "PvE" end
+end
+
 local function identityParts()
   local name, second = safe(UnitName, "player")
   name, second = nonEmptyString(name), nonEmptyString(second)
@@ -346,6 +366,7 @@ local function collectIdentity(t)
     c.name = firstName
   end
   c.realm = realm
+  c.ruleset = ruleset()
   local className, classFile = safe(UnitClass, "player")
   c.class, c.classFile = readable(className), readable(classFile)
   c.race = readable(safe(UnitRace, "player"))
@@ -877,7 +898,15 @@ end
 local function collectSkills(t)
   local list, seen = {}, {}
   local si = skillInfoRows(list, seen, true)
-  professionRows(list, seen)
+  -- Preserve base profession IDs even when C_SkillInfo already supplied
+  -- a skill with the same name and a different expansion-specific ID.
+  local professions = {}
+  professionRows(professions, {})
+  t.professions = professions
+  for _, row in ipairs(professions) do
+    local key = row.name:lower()
+    if not seen[key] then list[#list + 1], seen[key] = row, true end
+  end
   local globalRows = globalSkillRows(list, seen)
   note("rows", "C_SkillInfo=" .. tostring(si) .. " global=" .. tostring(globalRows) .. " total=" .. tostring(#list))
   t.skills = list
@@ -1159,6 +1188,9 @@ end
 
 local function scanContainer(bagID, out)
   local numSlots = containerNumSlots(bagID)
+  if Enum and Enum.BagIndex and bagID == Enum.BagIndex.Keyring then
+    numSlots = num(GetKeyRingSize) or numSlots
+  end
   if CUR then CUR["bag" .. bagID] = short(numSlots) end
   if type(numSlots) ~= "number" or numSlots == 0 then return end
   for slot = 1, numSlots do
@@ -1203,6 +1235,16 @@ end
 
 local function collectBags(t)
   local items = {}
+  local bags = Enum and Enum.BagIndex
+  local keyring = isForever() and bags and numOr(bags.Keyring)
+  local free = 0
+  for id = 0, 4 do
+    local n = num(C_Container and C_Container.GetContainerNumFreeSlots or GetContainerNumFreeSlots, id)
+    if not n then free = nil; break end
+    free = free + n
+  end
+  t.freeSlots = free
+  if keyring and (keyring < 0 or keyring > 5) then scanContainer(keyring, items) end
   for _, bagID in ipairs({ 0, 1, 2, 3, 4, 5 }) do scanContainer(bagID, items) end
   t.inventory = items
 
@@ -1219,7 +1261,7 @@ local function collectBags(t)
       end
     end
     for _, bagID in ipairs(bankBagIDs) do
-      if not seenBankBags[bagID] then
+      if bagID ~= keyring and not seenBankBags[bagID] then
         seenBankBags[bagID] = true
         scanContainer(bagID, bankItems)
       end
@@ -1307,7 +1349,21 @@ local function collectQuests(t)
         if title then
           local qid = numOr(info.questID)
           local failed = qid and type(C_QuestLog.IsFailed) == "function" and readable(safe(C_QuestLog.IsFailed, qid)) == true
+          local objectives
+          local rows = qid and safe(C_QuestLog.GetQuestObjectives, qid)
+          if type(rows) == "table" then
+            objectives = {}
+            for _, row in ipairs(rows) do
+              objectives[#objectives + 1] = {
+                text = readable(row.text), type = readable(row.type),
+                done = readable(row.finished) == true,
+                have = numOr(row.numFulfilled), need = numOr(row.numRequired),
+              }
+            end
+          end
+          if qid and isComplete == nil then isComplete = readable(safe(C_QuestLog.IsComplete, qid)) end
           quests[#quests + 1] = {
+            objectives = objectives, suggestedGroup = numOr(info.suggestedGroup),
             title = title,
             id = qid,
             level = numOr(info.level),
@@ -1352,7 +1408,7 @@ local function collectQuests(t)
     if type(ids) == "table" then done, doneSource = ids, "GetQuestsCompleted" end
   end
   if type(done) == "table" then
-    local out, total, cap = {}, 0, 4000
+    local out, total, cap = {}, 0, isForever() and math.huge or 4000
     for _, id in ipairs(done) do
       total = total + 1
       local qid = numOr(id)
@@ -1884,6 +1940,7 @@ local function captureRecipes(reason)
   local result = { at = time(), atText = date("%Y-%m-%d %H:%M:%S"), reason = reason, ok = false, count = 0 }
   local ok, err = pcall(function()
     local T = C_TradeSkillUI
+    if T and (safe(T.IsTradeSkillLinked) or safe(T.IsTradeSkillGuild) or safe(T.IsNPCCrafting)) then return end
     local line, lineID = currentProfession()
     local ids
     if type(T) == "table" and type(T.GetAllRecipeIDs) == "function" then
@@ -1903,6 +1960,7 @@ local function captureRecipes(reason)
           }
         end
       end
+      if total == 0 then return end
       local key = line or ("skillLine:" .. tostring(lineID))
       saveProfessionRecipes(key, {
         capturedAt = result.at,
@@ -1971,7 +2029,7 @@ end
 local KEEP_SECTIONS = {
   "spellbook", "knownSpellIDs", "spellbookLines", "skills", "inventory", "equipment",
   "equippedBags", "equippedBagsBySlot", "equippedBagCount", "reputations", "talents",
-  "actionBars", "buffs", "debuffs", "questLog", "questsCompleted", "currencies",
+  "actionBars", "buffs", "debuffs", "professions", "questLog", "questsCompleted", "currencies",
   "collections", "macros", "pvp", "endgame", "pet",
 }
 -- Sections whose complete emptiness is implausible mid-session.
@@ -2234,6 +2292,16 @@ local function CollectImpl(reason, opts)
     failedSections = badSections,
   }
 
+  -- These are observed only while a particular window is open or on an event.
+  local previous = DB.characters[key]
+  if previous then
+    for _, field in ipairs({ "mail", "mailCapturedAt", "flightPoints", "turnIns" }) do
+      t[field] = previous[field]
+    end
+    if previous.character and t.character and not t.character.ruleset then
+      t.character.ruleset = previous.character.ruleset
+    end
+  end
   DB.characters[key] = t
   DB.lastKey = key
   DB.updatedAt = t.collectedAt
@@ -2391,7 +2459,78 @@ local function onLogout()
   end
 end
 
-local function handleEvent(event, arg1, arg2)
+local function eventSnapshot()
+  local key = charKey()
+  if not DB.characters[key] then DB.characters[key] = {} end
+  return DB.characters[key]
+end
+
+local function recordTurnIn(id, xp, money)
+  if not numOr(id) or id <= 0 then return end
+  local t = eventSnapshot()
+  local title = C_QuestLog and readable(safe(C_QuestLog.GetTitleForQuestID, id))
+  for _, quest in ipairs(t.questLog or {}) do
+    if quest.id == id then title = title or quest.title; break end
+  end
+  t.turnIns = t.turnIns or {}
+  table.insert(t.turnIns, 1, {
+    id = id, title = title, at = time(), xp = numOr(xp), money = numOr(money),
+    zone = readable(safe(GetRealZoneText)), level = num(UnitLevel, "player"),
+  })
+  if #t.turnIns > 300 then table.remove(t.turnIns) end
+end
+
+local mailboxOpen = false
+local function captureMail()
+  if not mailboxOpen or type(GetInboxItem) ~= "function" then return end
+  local count, total = safe(GetInboxNumItems)
+  count, total = numOr(count), numOr(total)
+  if not count or (total and total > count) then return end
+  local items = {}
+  for i = 1, count do
+    -- Read only the attachment count from the header. Never retain message content.
+    local _, _, _, _, _, _, _, expected = safe(GetInboxHeaderInfo, i)
+    expected = numOr(expected)
+    local found = 0
+    for j = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
+      local name, id, _, quantity, quality = safe(GetInboxItem, i, j)
+      id, quantity = numOr(id), numOr(quantity)
+      if id and id > 0 then
+        if not quantity or quantity <= 0 then return end
+        found = found + 1
+        items[#items + 1] = { itemID = id, count = quantity, name = readable(name), quality = numOr(quality) }
+      end
+    end
+    if expected and found < expected then return end
+  end
+  local t = eventSnapshot()
+  t.mail, t.mailCapturedAt = items, time()
+end
+
+local function captureFlights()
+  if not C_TaxiMap or (num(NumTaxiNodes) or 0) < 1 then return end
+  local here = C_Map and num(C_Map.GetBestMapForUnit, "player")
+  local seen = {}
+  local t = eventSnapshot()
+  for _, map in ipairs({ 1414, 1415, here }) do
+    local nodes = {}
+    local rows = safe(C_TaxiMap.GetAllTaxiNodes, map)
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+      local id, state = numOr(row.nodeID), numOr(row.state)
+      if id and state and not seen[id] then
+        seen[id] = true
+        nodes[#nodes + 1] = { nodeId = id, state = state, known = state ~= 2 }
+      end
+    end
+    if #nodes > 0 then
+      table.sort(nodes, function(a, b) return a.nodeId < b.nodeId end)
+      t.flightPoints = t.flightPoints or {}
+      t.flightPoints[map] = { uiMapId = map, nodes = nodes, capturedAt = time() }
+    end
+  end
+end
+
+local function handleEvent(event, arg1, arg2, arg3)
   if event == "ADDON_LOADED" then
     if arg1 == ADDON_NAME then
       syncDB()
@@ -2405,6 +2544,13 @@ local function handleEvent(event, arg1, arg2)
   DB.debug.lastEventAt = time()
   DB.debug.lastEventAtText = date("%Y-%m-%d %H:%M:%S", DB.debug.lastEventAt)
   DB.debug.eventCount = (tonumber(DB.debug.eventCount) or 0) + 1
+  if isForever() then
+    if event == "QUEST_TURNED_IN" then return recordTurnIn(arg1, arg2, arg3) end
+    if event == "TAXIMAP_OPENED" then return captureFlights() end
+    if event == "MAIL_SHOW" then mailboxOpen = true; return end
+    if event == "MAIL_CLOSED" then mailboxOpen = false; return end
+    if event == "MAIL_INBOX_UPDATE" then return captureMail() end
+  end
   if event == "TIME_PLAYED_MSG" then
     local totalSec = plainNumber(arg1)
     local levelSec = plainNumber(arg2)
@@ -2443,6 +2589,8 @@ local function handleEvent(event, arg1, arg2)
   end
   if event == "BANKFRAME_OPENED" then
     bankOpen = true
+    pcall(Collect, event, { keep = true, throttle = 0 })
+    return
   elseif event == "BANKFRAME_CLOSED" then
     bankOpen = false
   end
@@ -2450,9 +2598,9 @@ local function handleEvent(event, arg1, arg2)
 end
 
 local frame = CreateFrame("Frame")
-frame:SetScript("OnEvent", function(_, event, arg1, arg2)
+frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
   syncDB()
-  local ok, err = xpcall(function() handleEvent(event, arg1, arg2) end, function(m) return tostring(m) end)
+  local ok, err = xpcall(function() handleEvent(event, arg1, arg2, arg3) end, function(m) return tostring(m) end)
   if not ok then
     DB.debug.lastHandlerError = string.sub(tostring(err), 1, 300)
     DB.debug.lastHandlerErrorAt = time()
@@ -2489,6 +2637,11 @@ local WOWSTATE_EVENTS = {
   "CHARACTER_POINTS_CHANGED", "UPDATE_INSTANCE_INFO", "UNIT_PET", "PLAYER_TALENT_UPDATE",
   "PLAYER_REGEN_ENABLED",
 }
+if isForever() then
+  for _, ev in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "TAXIMAP_OPENED", "QUEST_TURNED_IN" }) do
+    WOWSTATE_EVENTS[#WOWSTATE_EVENTS + 1] = ev
+  end
+end
 regOK = 0
 regFailed = {}
 for _, ev in ipairs(WOWSTATE_EVENTS) do

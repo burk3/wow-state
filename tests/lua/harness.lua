@@ -1007,6 +1007,7 @@ GetNumMacros = function() return 0, 0 end
 GetMacroInfo = function() return nil end
 MAX_ACCOUNT_MACROS = nil
 
+local modernEnum, modernContainers, modernQuests = Enum, C_Container, C_QuestLog
 -- Classic-API client: every modern C_* namespace nil
 C_SkillInfo, C_Container, C_QuestLog, C_TradeSkillUI = nil, nil, nil, nil
 C_UnitAuras, C_Reputation, C_CurrencyInfo, C_Map = nil, nil, nil, nil
@@ -1083,5 +1084,63 @@ STUB.now = STUB.now + 10
 STUB.Fire("PLAYER_ENTERING_WORLD")
 check(WoWStateDB.characters["Aria"] == nil, "forever client: legacy first-name entry removed")
 check(WoWStateDB.characters["Aria Starling"] ~= nil, "forever client: legacy entry migrated to full name")
+
+-- Load a fresh Forever client so the extra events register at file load.
+STUB.frames, STUB.timers = {}, {}
+GetBuildInfo = function() return "1.60.1", "71309", "Dec 2026", 16001 end
+Enum, C_Container, C_QuestLog = modernEnum, modernContainers, modernQuests
+Enum.BagIndex.Keyring = -1
+Enum.GameRule = { PvPRuleset = 1, RPRuleset = 2, HardcoreRuleset = 3 }
+C_GameRules = { IsGameRuleActive = function() return false end }
+C_Container.GetContainerNumFreeSlots = function() return 2 end
+C_QuestLog.GetQuestObjectives = function()
+  return { { text = "3/5", numFulfilled = 3, numRequired = 5, finished = false } }
+end
+C_QuestLog.GetAllCompletedQuestIDs = function()
+  local ids = {}
+  for i = 1, 4001 do ids[i] = i end
+  return ids
+end
+GetInboxNumItems = function() return 1, 1 end
+GetInboxHeaderInfo = function() return nil,nil,nil,nil,nil,nil,nil,1 end
+GetInboxItem = function(_, j) if j == 2 then return "Linen", 2589, nil, 4, 1 end end
+NumTaxiNodes = function() return 2 end
+C_TaxiMap = { GetAllTaxiNodes = function(map)
+  if map == 1414 then return {{nodeID=9,state=2},{nodeID=1,state=0}} end
+end }
+WoWStateDB = {}
+assert(loadfile("WoWState/WoWState.lua"))()
+STUB.Fire("ADDON_LOADED", "WoWState")
+STUB.Fire("PLAYER_ENTERING_WORLD")
+STUB.Fire("QUEST_TURNED_IN", 7, 100, 250)
+STUB.Fire("MAIL_SHOW")
+STUB.Fire("MAIL_INBOX_UPDATE")
+GetInboxNumItems = function() return 0, 1 end
+STUB.Fire("MAIL_INBOX_UPDATE")
+STUB.Fire("MAIL_CLOSED")
+STUB.Fire("TAXIMAP_OPENED")
+STUB.Fire("BANKFRAME_OPENED")
+STUB.Fire("BANKFRAME_CLOSED")
+STUB.now = STUB.now + 10
+STUB.Fire("QUEST_LOG_UPDATE")
+local data = WoWStateDB.characters["Aria Starling"]
+check(data.character.ruleset == "PvE", "Forever ruleset")
+check(data.professions[1].skillLine == 197 and data.professions[5].skillLine == 185, "base profession IDs")
+check(data.freeSlots == 10, "free slots exclude special bags")
+check(data.inventory[1].bag == -1 and #data.bank == 0, "keyring carried exactly once")
+check(data.questLog[1].objectives[1].have == 3, "objective progress")
+check(#data.questsCompleted == 4001, "full Forever quest history")
+check(data.turnIns[1].money == 250 and data.turnIns[1].xp == 100, "turn-in rewards")
+check(data.mail[1].count == 4 and data.mailCapturedAt, "attachments survive partial and closed mailbox")
+local nodes = data.flightPoints[1414].nodes
+check(nodes[1].known and not nodes[2].known, "known and unknown flight points")
+GetInboxNumItems = function() return 0, 0 end
+STUB.Fire("MAIL_SHOW")
+STUB.Fire("MAIL_INBOX_UPDATE")
+check(#data.mail == 0, "confirmed empty mailbox clears old attachments")
+UnitName = function() return "Aria", "Another" end
+STUB.now = STUB.now + 10
+STUB.Fire("PLAYER_ENTERING_WORLD")
+check(WoWStateDB.characters["Aria Another"].turnIns == nil, "history isolated by surname")
 
 io.write("\nALL CHECKS PASSED\n")
