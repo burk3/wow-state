@@ -1,4 +1,4 @@
--- WoWState v1.1.3: full character state snapshot into SavedVariables (WoWStateDB).
+-- WoWState v1.1.3-forever.2: full character state snapshot into SavedVariables (WoWStateDB).
 --
 -- Design goals:
 --   * Self-healing collects: a failed, skipped, or erroring collect never
@@ -12,7 +12,7 @@
 --     and filters restricted/secret client values safely inside pcall/xpcall.
 
 local ADDON_NAME = "WoWState"
-local ADDON_VERSION = "1.1.3-forever.1"
+local ADDON_VERSION = "1.1.3-forever.2"
 
 local DB = nil
 local loadStampedFor = nil
@@ -2124,7 +2124,17 @@ local function mergeKeepLastGood(t, prev, degraded)
   -- without marking the snapshot partial.
   if not bankOpen then
     if t.bank == nil and type(prev.bank) == "table" then
-      t.bank = prev.bank
+      -- Pre-fork Forever builds cached the keyring in bank. It is now
+      -- scanned with inventory, even before the next visit to the bank.
+      local keyring = isForever() and Enum and Enum.BagIndex and numOr(Enum.BagIndex.Keyring)
+      if keyring then
+        t.bank = {}
+        for _, item in ipairs(prev.bank) do
+          if item.bag ~= keyring then t.bank[#t.bank + 1] = item end
+        end
+      else
+        t.bank = prev.bank
+      end
       t.bankCapturedAt = plainNumber(prev.bankCapturedAt)
     end
     if t.reagentBank == nil and type(prev.reagentBank) == "table" then
@@ -2547,7 +2557,16 @@ local function handleEvent(event, arg1, arg2, arg3)
   if isForever() then
     if event == "QUEST_TURNED_IN" then return recordTurnIn(arg1, arg2, arg3) end
     if event == "TAXIMAP_OPENED" then return captureFlights() end
-    if event == "MAIL_SHOW" then mailboxOpen = true; return end
+    if event == "MAIL_SHOW" then
+      mailboxOpen = true
+      -- The initial inbox update can arrive before the frame is shown.
+      if C_Timer and C_Timer.After then
+        C_Timer.After(1, function()
+          if mailboxOpen and (num(GetInboxNumItems) or 0) > 0 then pcall(captureMail) end
+        end)
+      end
+      return
+    end
     if event == "MAIL_CLOSED" then mailboxOpen = false; return end
     if event == "MAIL_INBOX_UPDATE" then return captureMail() end
   end
@@ -2583,6 +2602,10 @@ local function handleEvent(event, arg1, arg2, arg3)
     return
   end
   if event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
+    if event == "TRADE_SKILL_SHOW" and isForever() then
+      -- A player may switch professions before the delayed scan runs.
+      pcall(captureRecipes, event)
+    end
     scheduleRecipeCapture(event)
     pcall(Collect, event, { keep = true, throttle = 3 })
     return

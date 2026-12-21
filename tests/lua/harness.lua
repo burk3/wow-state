@@ -1112,6 +1112,14 @@ WoWStateDB = {}
 assert(loadfile("WoWState/WoWState.lua"))()
 STUB.Fire("ADDON_LOADED", "WoWState")
 STUB.Fire("PLAYER_ENTERING_WORLD")
+local old = WoWStateDB.characters["Aria Starling"]
+old.bank = { { bag = -1, itemID = 1 }, { bag = 6, itemID = 2 } }
+old.bankCapturedAt = 123
+STUB.now = STUB.now + 10
+STUB.Fire("QUEST_LOG_UPDATE")
+local migrated = WoWStateDB.characters["Aria Starling"]
+check(#migrated.bank == 1 and migrated.bank[1].bag == 6 and migrated.bankCapturedAt == 123,
+      "old cached bank excludes carried keys without changing its age")
 STUB.Fire("QUEST_TURNED_IN", 7, 100, 250)
 STUB.Fire("MAIL_SHOW")
 STUB.Fire("MAIL_INBOX_UPDATE")
